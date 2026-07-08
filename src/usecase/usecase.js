@@ -1,7 +1,54 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const config = require('../config/config');
-const repo = require('../repository/mysqlRepository');
+let repo = require('../repository/mysqlRepository');
+
+function signSession(user) {
+  const token = jwt.sign(
+    { sub: user.id, role: user.role_name },
+    config.jwtSecret,
+    { expiresIn: '72h' }
+  );
+
+  return { token, user };
+}
+
+function normalizeStory(story) {
+  if (!story) return story;
+  return {
+    ...story,
+    category: story.category_name ? { id: story.category_id, name: story.category_name } : undefined,
+    community: story.community_name ? {
+      id: story.community_id,
+      name: story.community_name,
+      location: story.community_location
+    } : undefined,
+    author: story.username ? { id: story.user_id, username: story.username } : undefined,
+    likes: Number(story.favorites_count || 0),
+    favorites_count: Number(story.favorites_count || 0),
+    is_favorite: !!story.is_favorite,
+    isFavorite: !!story.is_favorite
+  };
+}
+
+async function assertStoryWriteAccess(userId, storyId) {
+  const [user, story] = await Promise.all([
+    repo.getUserById(userId),
+    repo.getStoryById(storyId, userId)
+  ]);
+
+  if (!user) {
+    throw new Error('user not found');
+  }
+  if (!story) {
+    throw new Error('story not found');
+  }
+  if (user.role_name !== 'admin' && story.user_id !== userId) {
+    throw new Error('insufficient permissions for story');
+  }
+
+  return { user, story };
+}
 
 const authUsecase = {
   async register({ username, email, password, roleId, isPremium }) {
@@ -15,7 +62,7 @@ const authUsecase = {
     });
 
     const user = await repo.getUserById(userId);
-    return user;
+    return signSession(user);
   },
 
   async login({ email, password }) {
@@ -29,14 +76,8 @@ const authUsecase = {
       throw new Error('invalid credentials');
     }
 
-    // Generate JWT
-    const token = jwt.sign(
-      { sub: user.id, role: user.role_name },
-      config.jwtSecret,
-      { expiresIn: '72h' }
-    );
-
-    return token;
+    const { password_hash, ...safeUser } = user;
+    return signSession(safeUser);
   },
 
   async getProfile(userId) {
@@ -44,7 +85,22 @@ const authUsecase = {
     if (!user) {
       throw new Error('user not found');
     }
-    return user;
+    const stats = await repo.getUserStats(userId);
+    return { ...user, ...stats };
+  }
+};
+
+const catalogUsecase = {
+  async listCategories() {
+    return repo.listCategories();
+  },
+
+  async listCommunities() {
+    return repo.listCommunities();
+  },
+
+  async listPopularTopics({ communityId, limit }) {
+    return repo.listPopularTopics({ communityId, limit });
   }
 };
 
@@ -87,19 +143,25 @@ const storyUsecase = {
       status
     });
 
-    return repo.getStoryById(storyId);
+    return normalizeStory(await repo.getStoryById(storyId, userId));
   },
 
-  async getStory(storyId) {
-    const story = await repo.getStoryById(storyId);
+  async getStory(storyId, userId) {
+    const story = await repo.getStoryById(storyId, userId);
     if (!story) {
       throw new Error('story not found');
     }
-    return story;
+    return normalizeStory(story);
   },
 
-  async listStories({ status, categoryId, communityId }) {
-    return repo.listStories({ status, categoryId, communityId });
+  async listStories({ userId, status, q, categoryId, communityId, ownerId }) {
+    const stories = await repo.listStories({ userId, status, q, categoryId, communityId, ownerId });
+    return stories.map(normalizeStory);
+  },
+
+  async listFavoriteStories(userId) {
+    const stories = await repo.listFavoriteStories(userId);
+    return stories.map(normalizeStory);
   },
 
   async toggleFavorite(userId, storyId) {
@@ -110,6 +172,36 @@ const storyUsecase = {
       await repo.addFavorite(userId, storyId);
     }
     return { isFavorite: !isFav };
+  },
+
+  async markStoryRead(userId, storyId) {
+    const story = await repo.getStoryById(storyId, userId);
+    if (!story) {
+      throw new Error('story not found');
+    }
+    await repo.markStoryRead(userId, storyId);
+  },
+
+  async updateStory({ userId, storyId, changes }) {
+    await assertStoryWriteAccess(userId, storyId);
+
+    const allowedChanges = {
+      categoryId: changes.category_id,
+      communityId: changes.community_id,
+      title: changes.title,
+      contentText: changes.content_text,
+      audioUrl: changes.audio_url,
+      latitude: changes.latitude,
+      longitude: changes.longitude
+    };
+
+    await repo.updateStory(storyId, allowedChanges);
+    return normalizeStory(await repo.getStoryById(storyId, userId));
+  },
+
+  async deleteStory({ userId, storyId }) {
+    await assertStoryWriteAccess(userId, storyId);
+    await repo.deleteStory(storyId);
   },
 
   async validateStory({ userId, storyId, vote, comment }) {
@@ -170,8 +262,21 @@ const eventUsecase = {
   }
 };
 
+const notificationUsecase = {
+  async listNotifications(userId) {
+    return repo.listNotifications({ userId });
+  }
+};
+
+function setRepositoryForTests(nextRepo) {
+  repo = nextRepo;
+}
+
 module.exports = {
   authUsecase,
+  catalogUsecase,
   storyUsecase,
-  eventUsecase
+  eventUsecase,
+  notificationUsecase,
+  setRepositoryForTests
 };

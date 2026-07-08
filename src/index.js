@@ -1,17 +1,6 @@
-const express = require('express');
-const cors = require('cors');
 const config = require('./config/config');
-const router = require('./delivery/http/router');
 const repo = require('./repository/mysqlRepository');
-
-const app = express();
-
-// Middlewares
-app.use(cors());
-app.use(express.json());
-
-// Routes
-app.use('/api', router);
+const createApp = require('./app');
 
 // Start server
 async function main() {
@@ -23,9 +12,14 @@ async function main() {
     console.warn(`Warning: Database ping failed: ${err.message}. Database might not be ready yet.`);
   }
 
+  const app = createApp();
   app.listen(config.port, () => {
     console.log(`PatrimonIA API running on port ${config.port}...`);
   });
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { main };

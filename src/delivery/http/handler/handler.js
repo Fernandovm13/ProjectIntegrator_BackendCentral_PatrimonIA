@@ -1,4 +1,4 @@
-const { authUsecase, storyUsecase, eventUsecase } = require('../../../usecase/usecase');
+const { authUsecase, catalogUsecase, storyUsecase, eventUsecase, notificationUsecase } = require('../../../usecase/usecase');
 
 const handlers = {
   // === Auth Handlers ===
@@ -9,7 +9,7 @@ const handlers = {
         return res.status(400).json({ error: 'Missing required fields' });
       }
 
-      const user = await authUsecase.register({
+      const session = await authUsecase.register({
         username,
         email,
         password,
@@ -17,7 +17,7 @@ const handlers = {
         isPremium: !!is_premium
       });
 
-      return res.status(201).json(user);
+      return res.status(201).json(session);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -30,8 +30,8 @@ const handlers = {
         return res.status(400).json({ error: 'Missing required fields' });
       }
 
-      const token = await authUsecase.login({ email, password });
-      return res.status(200).json({ token });
+      const session = await authUsecase.login({ email, password });
+      return res.status(200).json(session);
     } catch (err) {
       return res.status(401).json({ error: err.message });
     }
@@ -41,6 +41,38 @@ const handlers = {
     try {
       const profile = await authUsecase.getProfile(req.userId);
       return res.status(200).json(profile);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  // === Catalog Handlers ===
+  async listCategories(req, res) {
+    try {
+      const categories = await catalogUsecase.listCategories();
+      return res.status(200).json(categories);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async listCommunities(req, res) {
+    try {
+      const communities = await catalogUsecase.listCommunities();
+      return res.status(200).json(communities);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async listPopularTopics(req, res) {
+    try {
+      const { community_id, limit } = req.query;
+      const topics = await catalogUsecase.listPopularTopics({
+        communityId: community_id ? parseInt(community_id, 10) : undefined,
+        limit: limit ? parseInt(limit, 10) : undefined
+      });
+      return res.status(200).json(topics);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -73,11 +105,14 @@ const handlers = {
 
   async listStories(req, res) {
     try {
-      const { status, category_id, community_id } = req.query;
+      const { status, category_id, community_id, q, mine } = req.query;
       const stories = await storyUsecase.listStories({
+        userId: req.userId,
         status,
+        q,
         categoryId: category_id ? parseInt(category_id, 10) : undefined,
-        communityId: community_id ? parseInt(community_id, 10) : undefined
+        communityId: community_id ? parseInt(community_id, 10) : undefined,
+        ownerId: mine === 'true' ? req.userId : undefined
       });
       return res.status(200).json(stories);
     } catch (err) {
@@ -92,7 +127,7 @@ const handlers = {
         return res.status(400).json({ error: 'Invalid story ID' });
       }
 
-      const story = await storyUsecase.getStory(storyId);
+      const story = await storyUsecase.getStory(storyId, req.userId);
       return res.status(200).json(story);
     } catch (err) {
       return res.status(404).json({ error: err.message });
@@ -108,6 +143,75 @@ const handlers = {
 
       const result = await storyUsecase.toggleFavorite(req.userId, storyId);
       return res.status(200).json({ message: 'Favorite status toggled successfully', ...result });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async markStoryRead(req, res) {
+    try {
+      const storyId = parseInt(req.params.id, 10);
+      if (isNaN(storyId)) {
+        return res.status(400).json({ error: 'Invalid story ID' });
+      }
+
+      await storyUsecase.markStoryRead(req.userId, storyId);
+      return res.status(200).json({ storyId, isRead: true });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async updateStory(req, res) {
+    try {
+      const storyId = parseInt(req.params.id, 10);
+      if (isNaN(storyId)) {
+        return res.status(400).json({ error: 'Invalid story ID' });
+      }
+
+      const story = await storyUsecase.updateStory({
+        userId: req.userId,
+        storyId,
+        changes: req.body
+      });
+      return res.status(200).json(story);
+    } catch (err) {
+      const status = err.message.includes('permission') ? 403 : 500;
+      return res.status(status).json({ error: err.message });
+    }
+  },
+
+  async deleteStory(req, res) {
+    try {
+      const storyId = parseInt(req.params.id, 10);
+      if (isNaN(storyId)) {
+        return res.status(400).json({ error: 'Invalid story ID' });
+      }
+
+      await storyUsecase.deleteStory({ userId: req.userId, storyId });
+      return res.status(204).send();
+    } catch (err) {
+      const status = err.message.includes('permission') ? 403 : 500;
+      return res.status(status).json({ error: err.message });
+    }
+  },
+
+  async listFavoriteStories(req, res) {
+    try {
+      const stories = await storyUsecase.listFavoriteStories(req.userId);
+      return res.status(200).json(stories);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async listMyStories(req, res) {
+    try {
+      const stories = await storyUsecase.listStories({
+        userId: req.userId,
+        ownerId: req.userId
+      });
+      return res.status(200).json(stories);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -172,6 +276,16 @@ const handlers = {
     try {
       const events = await eventUsecase.listEvents();
       return res.status(200).json(events);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  // === Notification Handlers ===
+  async listNotifications(req, res) {
+    try {
+      const notifications = await notificationUsecase.listNotifications(req.userId);
+      return res.status(200).json(notifications);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
