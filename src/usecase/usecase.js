@@ -26,8 +26,12 @@ function normalizeStory(story) {
     author: story.username ? { id: story.user_id, username: story.username } : undefined,
     likes: Number(story.favorites_count || 0),
     favorites_count: Number(story.favorites_count || 0),
+    dislikes: Number(story.dislikes_count || 0),
+    dislikes_count: Number(story.dislikes_count || 0),
     is_favorite: !!story.is_favorite,
-    isFavorite: !!story.is_favorite
+    isFavorite: !!story.is_favorite,
+    is_disliked: !!story.is_disliked,
+    isDisliked: !!story.is_disliked
   };
 }
 
@@ -43,7 +47,8 @@ async function assertStoryWriteAccess(userId, storyId) {
   if (!story) {
     throw new Error('story not found');
   }
-  if (user.role_name !== 'admin' && story.user_id !== userId) {
+  if (user.role_name === 'turista' ||
+      (user.role_name !== 'admin' && story.user_id !== userId)) {
     throw new Error('insufficient permissions for story');
   }
 
@@ -87,6 +92,11 @@ const authUsecase = {
     }
     const stats = await repo.getUserStats(userId);
     return { ...user, ...stats };
+  },
+
+  async updateProfile(userId, changes) {
+    await repo.updateUser(userId, changes);
+    return this.getProfile(userId);
   }
 };
 
@@ -106,6 +116,10 @@ const catalogUsecase = {
 
 const storyUsecase = {
   async createStory({ userId, categoryId, communityId, title, contentText, audioUrl, latitude, longitude }) {
+    const creator = await repo.getUserById(userId);
+    if (!creator || !['admin', 'contribuidor'].includes(creator.role_name)) {
+      throw new Error('only guardians can create stories');
+    }
     // 1. Capa 1 de validación (IA en Python)
     let aiConfidenceScore = 0.50; // Fallback score
     let status = 'pending';
@@ -154,9 +168,13 @@ const storyUsecase = {
     return normalizeStory(story);
   },
 
-  async listStories({ userId, status, q, categoryId, communityId, ownerId }) {
-    const stories = await repo.listStories({ userId, status, q, categoryId, communityId, ownerId });
+  async listStories({ userId, status, q, topic, categoryId, communityId, ownerId }) {
+    const stories = await repo.listStories({ userId, status, q, topic, categoryId, communityId, ownerId });
     return stories.map(normalizeStory);
+  },
+
+  async getFeaturedStory(userId) {
+    return normalizeStory(await repo.getFeaturedStory(userId));
   },
 
   async listFavoriteStories(userId) {
@@ -169,9 +187,21 @@ const storyUsecase = {
     if (isFav) {
       await repo.removeFavorite(userId, storyId);
     } else {
+      await repo.removeDislike(userId, storyId);
       await repo.addFavorite(userId, storyId);
     }
     return { isFavorite: !isFav };
+  },
+
+  async toggleDislike(userId, storyId) {
+    const isDisliked = await repo.isDisliked(userId, storyId);
+    if (isDisliked) {
+      await repo.removeDislike(userId, storyId);
+    } else {
+      await repo.removeFavorite(userId, storyId);
+      await repo.addDislike(userId, storyId);
+    }
+    return { isDisliked: !isDisliked, isFavorite: false };
   },
 
   async markStoryRead(userId, storyId) {

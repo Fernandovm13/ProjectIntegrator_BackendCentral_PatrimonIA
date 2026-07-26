@@ -16,6 +16,8 @@ router.get('/topics/popular', handlers.listPopularTopics);
 
 // Public reads with optional user context
 router.get('/stories', optionalAuthMiddleware, handlers.listStories);
+router.get('/stories/search', optionalAuthMiddleware, handlers.searchStories);
+router.get('/stories/featured', optionalAuthMiddleware, handlers.getFeaturedStory);
 router.get('/stories/:id', optionalAuthMiddleware, handlers.getStory);
 router.get('/events', handlers.listEvents);
 
@@ -24,12 +26,14 @@ router.use(authMiddleware);
 
 // Profile
 router.get('/users/profile', handlers.profile);
+router.patch('/users/profile', handlers.updateProfile);
 
 // Stories
 router.post('/stories', handlers.createStory);
 router.get('/users/profile/favorites', handlers.listFavoriteStories);
 router.get('/users/profile/stories', handlers.listMyStories);
 router.post('/stories/:id/favorite', handlers.toggleFavorite);
+router.post('/stories/:id/dislike', handlers.toggleDislike);
 router.post('/stories/:id/read', handlers.markStoryRead);
 router.patch('/stories/:id', handlers.updateStory);
 router.delete('/stories/:id', handlers.deleteStory);

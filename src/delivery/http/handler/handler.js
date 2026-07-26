@@ -46,6 +46,23 @@ const handlers = {
     }
   },
 
+  async updateProfile(req, res) {
+    try {
+      const { username, email } = req.body;
+      if (!username && !email) {
+        return res.status(400).json({ error: 'Provide username or email' });
+      }
+      const profile = await authUsecase.updateProfile(req.userId, {
+        username,
+        email
+      });
+      return res.status(200).json(profile);
+    } catch (err) {
+      const status = err.code === 'ER_DUP_ENTRY' ? 409 : 500;
+      return res.status(status).json({ error: err.message });
+    }
+  },
+
   // === Catalog Handlers ===
   async listCategories(req, res) {
     try {
@@ -99,22 +116,42 @@ const handlers = {
 
       return res.status(201).json(story);
     } catch (err) {
-      return res.status(500).json({ error: err.message });
+      const status = err.message.includes('only guardians') ? 403 : 500;
+      return res.status(status).json({ error: err.message });
     }
   },
 
   async listStories(req, res) {
     try {
-      const { status, category_id, community_id, q, mine } = req.query;
+      const { status, category_id, community_id, q, topic, mine } = req.query;
       const stories = await storyUsecase.listStories({
         userId: req.userId,
         status,
         q,
+        topic,
         categoryId: category_id ? parseInt(category_id, 10) : undefined,
         communityId: community_id ? parseInt(community_id, 10) : undefined,
         ownerId: mine === 'true' ? req.userId : undefined
       });
       return res.status(200).json(stories);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async searchStories(req, res) {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!query) {
+      return res.status(400).json({ error: 'Search query is required' });
+    }
+    return handlers.listStories(req, res);
+  },
+
+  async getFeaturedStory(req, res) {
+    try {
+      const story = await storyUsecase.getFeaturedStory(req.userId);
+      if (!story) return res.status(404).json({ error: 'No featured story found' });
+      return res.status(200).json(story);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -143,6 +180,19 @@ const handlers = {
 
       const result = await storyUsecase.toggleFavorite(req.userId, storyId);
       return res.status(200).json({ message: 'Favorite status toggled successfully', ...result });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  async toggleDislike(req, res) {
+    try {
+      const storyId = parseInt(req.params.id, 10);
+      if (isNaN(storyId)) {
+        return res.status(400).json({ error: 'Invalid story ID' });
+      }
+      const result = await storyUsecase.toggleDislike(req.userId, storyId);
+      return res.status(200).json(result);
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

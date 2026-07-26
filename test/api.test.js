@@ -10,6 +10,7 @@ const { setRepositoryForTests } = require('../src/usecase/usecase');
 function createMockRepository() {
   const users = new Map();
   const favorites = new Set();
+  const dislikes = new Set();
   const reads = new Set();
   const deletedStories = new Set();
   const stories = [
@@ -98,6 +99,13 @@ function createMockRepository() {
       return [...users.values()].find(user => user.email === email) || null;
     },
 
+    async updateUser(userId, changes) {
+      const user = users.get(Number(userId));
+      if (!user) return;
+      if (changes.username) user.username = changes.username;
+      if (changes.email) user.email = changes.email;
+    },
+
     async getUserStats(userId) {
       return {
         stories_saved: [...favorites].filter(key => key.startsWith(`${userId}:`)).length,
@@ -143,9 +151,16 @@ function createMockRepository() {
           return {
             ...story,
             favorites_count: [...favorites].filter(key => key.endsWith(`:${story.id}`)).length,
-            is_favorite: isFavorite
+            is_favorite: isFavorite,
+            dislikes_count: [...dislikes].filter(key => key.endsWith(`:${story.id}`)).length,
+            is_disliked: args.userId ? dislikes.has(`${args.userId}:${story.id}`) : false
           };
         });
+    },
+
+    async getFeaturedStory(userId) {
+      const listed = await this.listStories({ userId, status: 'approved' });
+      return listed.sort((a, b) => b.favorites_count - a.favorites_count)[0] || null;
     },
 
     async getStoryById(id, userId) {
@@ -163,6 +178,18 @@ function createMockRepository() {
 
     async removeFavorite(userId, storyId) {
       favorites.delete(`${userId}:${storyId}`);
+    },
+
+    async isDisliked(userId, storyId) {
+      return dislikes.has(`${userId}:${storyId}`);
+    },
+
+    async addDislike(userId, storyId) {
+      dislikes.add(`${userId}:${storyId}`);
+    },
+
+    async removeDislike(userId, storyId) {
+      dislikes.delete(`${userId}:${storyId}`);
     },
 
     async listFavoriteStories(userId) {
@@ -332,6 +359,34 @@ test('stories support search query and authenticated profile collections', async
   assert.equal(favorites.body[0].isFavorite, true);
   assert.equal(profile.status, 200);
   assert.equal(profile.body.storiesSaved, 1);
+});
+
+test('search, featured and dislike endpoints expose the mobile interactions', async () => {
+  const token = jwt.sign({ sub: 7, role: 'turista' }, config.jwtSecret, { expiresIn: '1h' });
+  await request(serverContext.baseUrl, 'POST', '/stories/10/favorite', null, token);
+
+  const search = await request(serverContext.baseUrl, 'GET', '/stories/search?q=rio', null, token);
+  const featured = await request(serverContext.baseUrl, 'GET', '/stories/featured', null, token);
+  const dislike = await request(serverContext.baseUrl, 'POST', '/stories/10/dislike', null, token);
+  const story = await request(serverContext.baseUrl, 'GET', '/stories/10', null, token);
+
+  assert.equal(search.status, 200);
+  assert.equal(featured.body.id, 10);
+  assert.equal(dislike.body.isDisliked, true);
+  assert.equal(story.body.isDisliked, true);
+  assert.equal(story.body.isFavorite, false);
+});
+
+test('authenticated users can update their profile', async () => {
+  const token = jwt.sign({ sub: 7, role: 'turista' }, config.jwtSecret, { expiresIn: '1h' });
+  const response = await request(serverContext.baseUrl, 'PATCH', '/users/profile', {
+    username: 'Ana Actualizada',
+    email: 'ana.nueva@patrimonia.app'
+  }, token);
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.username, 'Ana Actualizada');
+  assert.equal(response.body.email, 'ana.nueva@patrimonia.app');
 });
 
 test('authenticated users can mark reads and owners can update their stories', async () => {

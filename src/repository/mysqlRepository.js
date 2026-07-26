@@ -67,6 +67,22 @@ const mysqlRepository = {
     };
   },
 
+  async updateUser(userId, { username, email }) {
+    const fields = [];
+    const args = [];
+    if (typeof username === 'string' && username.trim()) {
+      fields.push('username = ?');
+      args.push(username.trim());
+    }
+    if (typeof email === 'string' && email.trim()) {
+      fields.push('email = ?');
+      args.push(email.trim().toLowerCase());
+    }
+    if (fields.length === 0) return;
+    args.push(userId);
+    await pool.execute(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, args);
+  },
+
   async updateUserReputation(userId, delta) {
     const query = `UPDATE users SET reputation_score = reputation_score + ? WHERE id = ?`;
     await pool.execute(query, [delta, userId]);
@@ -147,25 +163,31 @@ const mysqlRepository = {
         s.title, s.content_text, s.audio_url, s.latitude, s.longitude,
         s.ai_confidence_score, s.status, s.created_at,
         COUNT(DISTINCT fav_all.user_id) as favorites_count,
-        MAX(CASE WHEN fav_user.user_id IS NULL THEN 0 ELSE 1 END) as is_favorite
+        MAX(CASE WHEN fav_user.user_id IS NULL THEN 0 ELSE 1 END) as is_favorite,
+        COUNT(DISTINCT dislike_all.user_id) as dislikes_count,
+        MAX(CASE WHEN dislike_user.user_id IS NULL THEN 0 ELSE 1 END) as is_disliked
       FROM stories s
       JOIN users u ON s.user_id = u.id
       JOIN categories cat ON s.category_id = cat.id
       JOIN communities com ON s.community_id = com.id
       LEFT JOIN favorites fav_all ON fav_all.story_id = s.id
       LEFT JOIN favorites fav_user ON fav_user.story_id = s.id AND fav_user.user_id = ?
+      LEFT JOIN story_dislikes dislike_all ON dislike_all.story_id = s.id
+      LEFT JOIN story_dislikes dislike_user ON dislike_user.story_id = s.id AND dislike_user.user_id = ?
       WHERE s.id = ?
       GROUP BY s.id, s.user_id, u.username, s.category_id, cat.name, s.community_id, com.name, com.location, s.title, s.content_text, s.audio_url, s.latitude, s.longitude, s.ai_confidence_score, s.status, s.created_at`;
-    const [rows] = await pool.execute(query, [userId || 0, id]);
+    const [rows] = await pool.execute(query, [userId || 0, userId || 0, id]);
     if (rows.length === 0) return null;
     return {
       ...rows[0],
       favorites_count: Number(rows[0].favorites_count || 0),
-      is_favorite: !!rows[0].is_favorite
+      is_favorite: !!rows[0].is_favorite,
+      dislikes_count: Number(rows[0].dislikes_count || 0),
+      is_disliked: !!rows[0].is_disliked
     };
   },
 
-  async listStories({ userId, status, q, categoryId, communityId, ownerId, favoriteUserId }) {
+  async listStories({ userId, status, q, topic, categoryId, communityId, ownerId, favoriteUserId }) {
     let query = `
       SELECT
         s.id, s.user_id, u.username, s.category_id, cat.name as category_name,
@@ -173,24 +195,32 @@ const mysqlRepository = {
         s.title, s.content_text, s.audio_url, s.latitude, s.longitude,
         s.ai_confidence_score, s.status, s.created_at,
         COUNT(DISTINCT fav_all.user_id) as favorites_count,
-        MAX(CASE WHEN fav_user.user_id IS NULL THEN 0 ELSE 1 END) as is_favorite
+        MAX(CASE WHEN fav_user.user_id IS NULL THEN 0 ELSE 1 END) as is_favorite,
+        COUNT(DISTINCT dislike_all.user_id) as dislikes_count,
+        MAX(CASE WHEN dislike_user.user_id IS NULL THEN 0 ELSE 1 END) as is_disliked
       FROM stories s
       JOIN users u ON s.user_id = u.id
       JOIN categories cat ON s.category_id = cat.id
       JOIN communities com ON s.community_id = com.id
       LEFT JOIN favorites fav_all ON fav_all.story_id = s.id
       LEFT JOIN favorites fav_user ON fav_user.story_id = s.id AND fav_user.user_id = ?
+      LEFT JOIN story_dislikes dislike_all ON dislike_all.story_id = s.id
+      LEFT JOIN story_dislikes dislike_user ON dislike_user.story_id = s.id AND dislike_user.user_id = ?
       WHERE 1=1`;
-    const args = [userId || 0];
+    const args = [userId || 0, userId || 0];
 
     if (status) {
       query += " AND s.status = ?";
       args.push(status);
     }
     if (q) {
-      query += " AND (s.title LIKE ? OR s.content_text LIKE ? OR cat.name LIKE ? OR com.name LIKE ? OR u.username LIKE ?)";
+      query += " AND (s.title LIKE ? OR s.content_text LIKE ? OR cat.name LIKE ? OR com.name LIKE ? OR u.username LIKE ? OR EXISTS (SELECT 1 FROM story_topics search_topic WHERE search_topic.story_id = s.id AND search_topic.topic LIKE ?))";
       const like = `%${q}%`;
-      args.push(like, like, like, like, like);
+      args.push(like, like, like, like, like, like);
+    }
+    if (topic) {
+      query += " AND EXISTS (SELECT 1 FROM story_topics topic_filter WHERE topic_filter.story_id = s.id AND topic_filter.topic = ?)";
+      args.push(topic);
     }
     if (categoryId) {
       query += " AND s.category_id = ?";
@@ -215,8 +245,19 @@ const mysqlRepository = {
     return rows.map(row => ({
       ...row,
       favorites_count: Number(row.favorites_count || 0),
-      is_favorite: !!row.is_favorite
+      is_favorite: !!row.is_favorite,
+      dislikes_count: Number(row.dislikes_count || 0),
+      is_disliked: !!row.is_disliked
     }));
+  },
+
+  async getFeaturedStory(userId) {
+    const stories = await this.listStories({ userId, status: 'approved' });
+    stories.sort((a, b) =>
+      Number(b.favorites_count || 0) - Number(a.favorites_count || 0) ||
+      new Date(b.created_at) - new Date(a.created_at)
+    );
+    return stories[0] || null;
   },
 
   async updateStoryStatus(storyId, status) {
@@ -294,6 +335,28 @@ const mysqlRepository = {
   async removeFavorite(userId, storyId) {
     const query = `DELETE FROM favorites WHERE user_id = ? AND story_id = ?`;
     await pool.execute(query, [userId, storyId]);
+  },
+
+  async addDislike(userId, storyId) {
+    await pool.execute(
+      `INSERT IGNORE INTO story_dislikes (user_id, story_id) VALUES (?, ?)`,
+      [userId, storyId]
+    );
+  },
+
+  async removeDislike(userId, storyId) {
+    await pool.execute(
+      `DELETE FROM story_dislikes WHERE user_id = ? AND story_id = ?`,
+      [userId, storyId]
+    );
+  },
+
+  async isDisliked(userId, storyId) {
+    const [rows] = await pool.execute(
+      `SELECT COUNT(*) as count FROM story_dislikes WHERE user_id = ? AND story_id = ?`,
+      [userId, storyId]
+    );
+    return rows[0].count > 0;
   },
 
   async isFavorite(userId, storyId) {
